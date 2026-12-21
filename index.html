@@ -1,0 +1,153 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>わたしの単語帳</title>
+<meta name="claude:search" content="リングで束ねた単語帳のようなフラッシュカードアプリ。表から単語と意味を貼り付けてカードを作り、〇△✕で評価して忘却曲線に沿って復習する。">
+<link href="https://fonts.googleapis.com/css2?family=Zen+Maru+Gothic:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#f3eadb;--paper:#fffdf8;--ink:#4a3b32;--sub:#8c7b6e;--line:#dccbb5;--accent:#b5624a;--white:#fffdf8;--blue:#cdeaf6;--yellow:#fbeaa0;--red:#f8cfcb}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#2b241f;--paper:#3a312a;--ink:#f6ebdd;--sub:#bfae9e;--line:#5c4e42;--accent:#e89c82;--white:#3a312a;--blue:#264b5a;--yellow:#5c501f;--red:#613632}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#2b241f;--paper:#3a312a;--ink:#f6ebdd;--sub:#bfae9e;--line:#5c4e42;--accent:#e89c82;--white:#3a312a;--blue:#264b5a;--yellow:#5c501f;--red:#613632}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:500 16px/1.6 "Zen Maru Gothic",sans-serif}
+main,header{max-width:860px;margin:auto;padding:12px 16px}header{position:sticky;top:env(safe-area-inset-top,0px);z-index:6;background:var(--bg)}
+header,.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}h1{font-size:22px;margin:0 auto 0 0}h2{font-size:17px}
+button,input{font:inherit;color:inherit;background:var(--paper);border:1.5px solid var(--line);border-radius:12px;padding:6px 14px}
+button{cursor:pointer}button:hover,button.on{border-color:var(--accent)}button.on{background:var(--accent);color:var(--paper)}button:disabled{opacity:.4;cursor:default}
+.decks{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:16px}
+.ring{position:relative;background:var(--c,var(--paper));border:1.5px solid var(--line);border-radius:6px 16px 16px 6px;box-shadow:4px 4px 0 -1px var(--paper),4px 4px 0 var(--line),8px 8px 0 -1px var(--paper),8px 8px 0 var(--line)}
+.ring:before{content:"";position:absolute;left:12px;top:calc(50% - 7px);width:14px;height:14px;border-radius:50%;background:var(--bg);box-shadow:inset 0 1px 3px #0005}
+.ring:after{content:"";position:absolute;left:-12px;top:calc(50% - 17px);width:34px;height:26px;border:4px solid #a7a39c;border-radius:50%;border-right-color:transparent;transform:rotate(-15deg)}
+button.deck{text-align:left;padding:14px 12px 14px 40px;border-radius:6px 16px 16px 6px}
+small{color:var(--sub);display:block}
+#card{width:100%;min-height:300px;margin:18px 0;padding:30px 30px 30px 54px;display:flex;flex-direction:column;justify-content:center;text-align:center;cursor:pointer;white-space:pre-wrap;overflow-wrap:anywhere}
+#card b{font-size:clamp(28px,5vw,46px)}
+.rate button{flex:1;font-size:26px}
+table{width:100%;border-collapse:collapse}td input{width:100%;border-radius:4px}td button{padding:4px 8px}
+#modal{position:fixed;inset:0;background:#0006;display:none;place-items:center;padding:16px;z-index:5}
+#modal>div{background:var(--bg);border-radius:16px;padding:20px;width:min(440px,100%);display:grid;gap:10px}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:6px 16px;border-radius:20px;display:none;z-index:9}
+.keys{font-size:12px;color:var(--sub);text-align:center;margin-top:14px}
+</style></head><body>
+<header><h1>わたしの単語帳</h1><button id="undo">ひとつ戻る</button><button id="homeBtn">🏠 ホーム</button></header>
+<main id="app">読み込み中…</main><div id="modal"></div><div id="toast" role="status"></div>
+<input type="file" id="file" accept=".json" hidden>
+<script>
+const $=s=>document.querySelector(s),app=$('#app');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+const day=(n=0)=>{const d=new Date();d.setDate(d.getDate()+n);return d.toLocaleDateString('sv')};
+const MARK=['〇','△','✕'];
+let decks=[],last=null,S=null,view='home',undos=[],db;
+function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',3000)}
+/* 保存部分。スマホ連携はこの Store を差し替えて対応 */
+const Store={
+ open:()=>new Promise((ok,ng)=>{const r=indexedDB.open('tangocho',1);r.onupgradeneeded=()=>{r.result.createObjectStore('decks',{keyPath:'id'});r.result.createObjectStore('meta')};r.onsuccess=()=>{db=r.result;ok()};r.onerror=ng}),
+ get:(s,m,...a)=>new Promise((ok,ng)=>{const r=db.transaction(s).objectStore(s)[m](...a);r.onsuccess=()=>ok(r.result);r.onerror=ng}),
+ write(s,f){if(!db)return;try{const t=db.transaction(s,'readwrite');f(t.objectStore(s));t.onabort=()=>toast('保存できませんでした。バックアップしてください')}catch(e){toast('保存できませんでした')}}
+};
+const save=d=>Store.write('decks',s=>s.put(d));
+const find=id=>decks.find(d=>d.id===id);
+function remember(id){undos.push({id,deck:JSON.stringify(find(id)||null),S:S&&JSON.stringify(S),view});if(undos.length>20)undos.shift()}
+function removeDeck(id){decks=decks.filter(d=>d.id!==id);Store.write('decks',s=>s.delete(id))}
+function undo(){const u=undos.pop();if(!u)return toast('戻せる操作がありません');const d=JSON.parse(u.deck),i=decks.findIndex(x=>x.id===u.id);
+ if(!d)removeDeck(u.id);else{i<0?decks.push(d):decks[i]=d;save(d)}
+ S=u.S&&JSON.parse(u.S);closeModal();u.view==='study'&&S?study():home();toast('ひとつ戻しました')}
+function color(d){const c=d.cards;if(!c.length||c.some(x=>x.r==null))return'white';const bad=c.filter(x=>x.r>0).length;return!bad?'blue':bad/c.length>=.3?'red':'yellow'}
+const tally=c=>`△ ${c.filter(x=>x.r===1).length}枚　✕ ${c.filter(x=>x.r===2).length}枚`;
+
+function home(){view='home';S=null;
+ const groups={red:'薄い赤（△✕が3割以上）',yellow:'黄色（△✕が3割未満）',white:'白（未学習あり）',blue:'水色（全部〇）'};
+ const l=last&&find(last.id);
+ app.innerHTML=`<div class="row"><span>本日のフラッシュカード</span>${[10,20,30].map(n=>`<button data-today="${n}">復習 ${n}枚</button>`).join('')}</div>
+ ${l?`<p><button class="on" id="resume">前回と同じ設定で再開：${esc(l.name)}</button></p>`:''}
+ <p class="row"><button id="new">＋ 単語帳を作る（${decks.length}/100）</button><button id="backup">バックアップ保存</button><button id="restore">バックアップから復元</button></p>`
+ +Object.entries(groups).map(([k,t])=>{const g=decks.filter(d=>color(d)===k);return g.length?`<h2>${t}</h2><div class="decks">${g.map(d=>`<button class="ring deck" style="--c:var(--${k})" data-deck="${d.id}">${esc(d.name)}<small>${d.cards.length}枚　${tally(d.cards)}</small></button>`).join('')}</div>`:''}).join('')
+ +(decks.length?'':'<p>まだ単語帳がありません。「単語帳を作る」からはじめましょう。</p>')}
+
+const opt={order:['順番通り','ランダム'],dir:['単語→意味','意味→単語'],filter:['全部','△✕','✕だけ','今日の復習']};
+let pick={order:0,dir:0,filter:0};
+const filt=(c,f)=>[true,c.r>0,c.r===2,c.due&&c.due<=day()][f];
+function menu(id){view='menu';S=null;const d=find(id);
+ app.innerHTML=`<h2>${esc(d.name)}</h2><p>前回：${tally(d.cards)}</p>`+Object.entries(opt).map(([k,a])=>`<p class="row">${a.map((t,i)=>`<button data-k="${k}" data-v="${i}" class="${pick[k]===i?'on':''}">${t}${k==='filter'?`（${d.cards.filter(c=>filt(c,i)).length}）`:''}</button>`).join('')}</p>`).join('')
+ +`<p class="row"><button class="on" data-start="${id}">はじめる</button><button data-editdeck="${id}">カードを追加・編集</button></p>`}
+function start(id,p){const d=find(id);let c=d.cards.filter(x=>filt(x,p.filter));if(!c.length)return toast('該当するカードがありません');
+ if(p.order)shuffle(c);last={id,name:d.name,...p};Store.write('meta',s=>s.put(last,'last'));
+ S={q:c.map(x=>[id,x.id]),i:0,dir:p.dir,flip:false};study()}
+function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}}
+function today(n){const t=day(),rank=c=>c.due<=t?0:c.r===2?1:2;
+ const a=decks.flatMap(d=>d.cards.filter(c=>c.r!=null&&(c.due<=t||c.r>0)).map(c=>({d:d.id,c}))).sort((x,y)=>rank(x.c)-rank(y.c)||x.c.due.localeCompare(y.c.due)||y.c.r-x.c.r).slice(0,n);
+ if(!a.length)return toast('復習するカードはまだありません');S={q:a.map(x=>[x.d,x.c.id]),i:0,dir:pick.dir,flip:false};study()}
+function current(){while(S.i<S.q.length){const[a,b]=S.q[S.i],d=find(a),c=d&&d.cards.find(x=>x.id===b);if(c)return{d,c};S.q.splice(S.i,1)}}
+function study(){view='study';const x=current();
+ if(!x){app.innerHTML=`<h2>おつかれさまでした</h2><p>${S.q.length}回分の学習が終わりました。</p><p><button class="on" id="done">一覧へ</button></p>`;return}
+ const{d,c}=x,front=S.dir?c.b:c.f,back=S.dir?c.f:c.b;
+ app.innerHTML=`<div class="row"><span>${esc(d.name)}　${S.i+1}/${S.q.length}</span><span style="margin-left:auto">これまで △ ${c.t}回　✕ ${c.x}回</span></div>
+ <div id="card" class="ring" style="--c:var(--paper)" tabindex="0"><b>${esc(S.flip?back:front)}</b>${S.flip&&c.n?`<small>${esc(c.n)}</small>`:''}</div>
+ <div class="row rate">${MARK.map((m,i)=>`<button data-rate="${i}" ${S.flip?'':'disabled'}>${m}</button>`).join('')}</div>
+ <p class="row"><button id="editcard">編集</button><button id="delcard">このカードを削除</button></p>
+ <div class="keys">Space めくる　1 〇　2 △　3 ✕　E 編集　Delete 削除　Ctrl+Z ひとつ戻る　Esc 一覧へ</div>`}
+function flip(){if(current()){S.flip=!S.flip;study()}}
+function rate(r){const x=current();if(!x||!S.flip)return;const{d,c}=x;remember(d.id);
+ c.r=r;if(r===1)c.t++;if(r===2){c.x++;S.q.push([d.id,c.id])}
+ c.lv=r?0:c.lv+1;c.due=day(r?1:[1,3,7,14,30][Math.min(c.lv,5)-1]);save(d);S.i++;S.flip=false;study()}
+function delCard(){const x=current();if(!x)return;remember(x.d.id);x.d.cards=x.d.cards.filter(c=>c!==x.c);save(x.d);S.flip=false;study();toast('削除しました（Ctrl+Zで戻せます）')}
+
+function modal(h){$('#modal').innerHTML=`<div>${h}</div>`;$('#modal').style.display='grid'}
+function closeModal(){$('#modal').style.display='none';$('#modal').innerHTML=''}
+function ask(text,yes){modal(`<div style="white-space:pre-wrap">${esc(text)}</div><div class="row"><button class="on" id="yes">はい</button><button id="no">いいえ</button></div>`);$('#yes').onclick=()=>{closeModal();yes()};$('#no').onclick=closeModal}
+function editCard(){const x=current();if(!x)return;const{d,c}=x;
+ modal(['単語','意味','補足'].map((t,i)=>`<label>${t}<input style="width:100%" id="e${i}" value="${esc([c.f,c.b,c.n][i])}"></label>`).join('')+'<div class="row"><button class="on" id="ok">保存</button><button id="no">やめる</button></div>');
+ $('#no').onclick=closeModal;$('#ok').onclick=()=>{const v=[0,1,2].map(i=>$('#e'+i).value.trim());if(!v[0]||!v[1])return toast('単語と意味を入力してください');
+  const go=()=>{remember(d.id);[c.f,c.b,c.n]=v;save(d);closeModal();study()};
+  d.cards.some(o=>o!==c&&o.f===v[0])?ask(`「${v[0]}」は重複しています。このまま保存しますか？`,go):go()};$('#e0').focus()}
+
+const rowHtml=(c={})=>`<tr data-id="${c.id||''}">${[c.f,c.b,c.n].map(v=>`<td><input value="${esc(v||'')}"></td>`).join('')}<td><button data-delrow tabindex="-1" aria-label="行を削除">×</button></td></tr>`;
+function editor(id){if(!id&&decks.length>=100)return toast('単語帳は100個までです');view='editor';S=null;const d=find(id);
+ app.innerHTML=`<p class="row"><input id="name" placeholder="単語帳の名前" value="${esc(d?.name)}"><button class="on" id="create">${d?'保存':'作成'}</button>${d?`<button id="deldeck">この単語帳を削除</button>`:''}</p>
+ <small>Excelの2〜3列をコピーして、貼り始めたいマスに貼り付けてください（200枚まで）。</small>
+ <p><label>行数 <input id="rowcount" type="number" min="1" max="200" style="width:100px"></label></p>
+ <table><thead><tr><th>A 単語</th><th>B 意味</th><th>C 補足</th><th></th></tr></thead><tbody id="rows">${(d?d.cards:[]).map(rowHtml).join('')}${rowHtml().repeat(d?1:8)}</tbody></table>`;$('#rowcount').value=$('#rows').children.length;dirty=false;
+ $('#create').onclick=()=>create(id);if(d)$('#deldeck').onclick=()=>{remember(id);removeDeck(id);home();toast('削除しました（Ctrl+Zで戻せます）')}}
+function tsv(t){const out=[[]];let v='',q=false;t=t.replace(/\r\n?/g,'\n').replace(/\n$/,'');
+ for(let i=0;i<t.length;i++){const c=t[i];if(q){if(c!=='"')v+=c;else if(t[i+1]==='"'){v+='"';i++}else q=false}else if(c==='"'&&!v)q=true;else if(c==='\t'||c==='\n'){out.at(-1).push(v);v='';if(c==='\n')out.push([])}else v+=c}
+ out.at(-1).push(v);return out}
+app.addEventListener('paste',e=>{const inp=e.target.closest('#rows input'),t=e.clipboardData.getData('text');if(!inp||!/[\t\n]/.test(t))return;e.preventDefault();
+ const body=$('#rows'),tr=inp.closest('tr'),r=[...body.children].indexOf(tr),col=[...tr.querySelectorAll('input')].indexOf(inp),data=tsv(t);
+ data.forEach((line,i)=>{if(r+i>=200)return;while(body.children.length<=r+i)body.insertAdjacentHTML('beforeend',rowHtml());const f=body.children[r+i].querySelectorAll('input');line.forEach((v,j)=>{if(f[col+j])f[col+j].value=v.trim()})});
+ dirty=true;$('#rowcount').value=body.children.length;if(r+data.length>200)toast('200枚を超えた分は貼り付けていません')});
+let dirty=false;
+function goHome(){closeModal();view==='editor'&&dirty?ask('入力中の内容は保存されていません。ホームに戻りますか？',home):home()}
+function setRows(el){const body=$('#rows'),n=Math.min(200,Math.max(1,Math.floor(+el.value)||1));
+ while(body.children.length<n)body.insertAdjacentHTML('beforeend',rowHtml());
+ while(body.children.length>n&&[...body.lastElementChild.querySelectorAll('input')].every(i=>!i.value.trim()))body.lastElementChild.remove();
+ if(body.children.length>n)toast('入力済みの行は残しました');el.value=body.children.length}
+app.addEventListener('change',e=>{if(e.target.id==='rowcount')setRows(e.target)});
+app.addEventListener('input',e=>{if(e.target.id!=='rowcount')dirty=true});
+function create(id){const name=$('#name').value.trim(),old=find(id);
+ const rows=[...$('#rows').children].map(tr=>({id:tr.dataset.id,v:[...tr.querySelectorAll('input')].map(i=>i.value.trim())})).filter(r=>r.v.some(Boolean));
+ if(!name)return toast('単語帳の名前を入力してください');if(!rows.length)return toast('カードを入力してください');
+ if(rows.length>200)return toast('1束は200枚までです');if(rows.some(r=>!r.v[0]||!r.v[1]))return toast('単語か意味が空の行があります');
+ const seen=new Set,dup=new Set;rows.forEach(r=>seen.has(r.v[0])?dup.add(r.v[0]):seen.add(r.v[0]));
+ const go=()=>{const nid=id||uid();remember(nid);
+  const d={id:nid,name,cards:rows.map(({id:cid,v:[f,b,n]})=>({r:null,t:0,x:0,lv:0,due:'',...old?.cards.find(c=>c.id===cid),id:cid||uid(),f,b,n}))};
+  old?decks[decks.indexOf(old)]=d:decks.push(d);save(d);menu(nid)};
+ dup.size?ask(`重複している単語があります：\n${[...dup].slice(0,10).join('、')}\nこのまま登録しますか？`,go):go()}
+
+async function backup(){const data=new Blob([JSON.stringify({app:'tangocho',decks})],{type:'application/json'}),filename=`tangocho-${day()}.json`;
+ try{const dl=await window.claude?.use('downloads');if(dl)await dl.save({filename,data});else{const a=document.createElement('a');a.href=URL.createObjectURL(data);a.download=filename;a.click()}}catch(e){toast('保存しませんでした')}}
+$('#file').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{const j=JSON.parse(await f.text());
+ if(j.app!=='tangocho'||!j.decks.every(d=>d.id&&Array.isArray(d.cards)))throw 0;
+ j.decks.forEach(d=>{d.id=String(d.id).replace(/\W/g,'');d.cards.forEach(c=>{c.t=Number(c.t)||0;c.x=Number(c.x)||0})});
+ ask('今のデータをすべてバックアップの内容に置き換えます。よろしいですか？',()=>{decks=j.decks;undos=[];Store.write('decks',s=>{s.clear();decks.forEach(d=>s.put(d))});home();toast('復元しました')})}catch(x){toast('このファイルは読み込めません')}};
+
+document.addEventListener('click',e=>{const b=e.target.closest('button,#card');if(!b||b.closest('#modal'))return;const q=b.dataset;
+ if(b.id==='undo')undo();else if(b.id==='homeBtn'||b.id==='done')goHome();else if(b.id==='new')editor();else if(b.id==='backup')backup();else if(b.id==='restore')$('#file').click();
+ else if(b.id==='resume'){pick={order:last.order,dir:last.dir,filter:last.filter};start(last.id,pick)}
+ else if(q.today)today(+q.today);else if(q.deck)menu(q.deck);else if(q.k){pick[q.k]=+q.v;const id=$('[data-start]').dataset.start;menu(id)}
+ else if(q.start)start(q.start,pick);else if(q.editdeck)editor(q.editdeck);else if(b.id==='card')flip();else if(q.rate)rate(+q.rate);
+ else if(b.id==='editcard')editCard();else if(b.id==='delcard')delCard();else if('delrow'in q){b.closest('tr').remove();dirty=true;$('#rowcount').value=$('#rows').children.length}});
+document.addEventListener('keydown',e=>{if($('#modal').style.display==='grid'){if(e.key==='Escape')closeModal();return}
+ if(e.target.matches('input')||e.repeat)return;
+ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'){e.preventDefault();return undo()}
+ if(e.ctrlKey||e.metaKey||e.altKey)return;if(e.key==='Escape')return goHome();if(view!=='study')return;
+ if(e.code==='Space'){e.preventDefault();flip()}else if('123'.includes(e.key))rate(e.key-1);else if(e.key==='Delete')delCard();else if(e.key.toLowerCase()==='e'){e.preventDefault();editCard()}});
+(async()=>{try{await Store.open();decks=await Store.get('decks','getAll');last=await Store.get('meta','get','last')}catch(e){toast('このブラウザでは保存できません')}home()})();
+</script></body></html>
